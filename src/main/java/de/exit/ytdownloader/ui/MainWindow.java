@@ -66,6 +66,11 @@ public class MainWindow extends StackPane {
     private Label previewDuration;
     private VideoMetadata currentMetadata;
 
+    // Search Results Dock
+    private VBox searchResultsBox;
+    private VBox searchResultsList;
+    private Label searchStatusLabel;
+
     // In-App Modal Overlays
     private SettingsOverlay settingsOverlay;
     private AboutUpdateDialog updateDialog;
@@ -180,10 +185,17 @@ public class MainWindow extends StackPane {
         HBox.setHgrow(searchBox, Priority.ALWAYS);
 
         urlField = new TextField();
-        urlField.setPromptText("YouTube-Link hier einfügen (z. B. https://www.youtube.com/watch?v=...)");
+        urlField.setPromptText("YouTube-Link einfügen oder Suchbegriff eingeben...");
         urlField.getStyleClass().add("search-field");
         HBox.setHgrow(urlField, Priority.ALWAYS);
         urlField.textProperty().addListener((obs, oldVal, newVal) -> handleUrlChanged(newVal));
+        urlField.setOnAction(e -> onDownloadClicked());
+
+        Button searchBtn = new Button();
+        searchBtn.setGraphic(LucideIcon.createIcon(LucideIcon.SEARCH, Theme.COLOR_TEXT_MED, 0.8));
+        searchBtn.setTooltip(new Tooltip("Auf YouTube suchen"));
+        searchBtn.getStyleClass().add("btn-icon-action");
+        searchBtn.setOnAction(e -> onSearchClicked());
 
         Button pasteBtn = new Button();
         pasteBtn.setGraphic(LucideIcon.createIcon(LucideIcon.CLIPBOARD, Theme.COLOR_TEXT_MED, 0.8));
@@ -196,7 +208,7 @@ public class MainWindow extends StackPane {
             }
         });
 
-        searchBox.getChildren().addAll(LucideIcon.createIcon(LucideIcon.LINK, Theme.COLOR_TEXT_MED, 0.8), urlField, pasteBtn);
+        searchBox.getChildren().addAll(LucideIcon.createIcon(LucideIcon.LINK, Theme.COLOR_TEXT_MED, 0.8), urlField, searchBtn, pasteBtn);
 
         // Action & Format Row
         HBox actionRow = new HBox(12);
@@ -219,7 +231,10 @@ public class MainWindow extends StackPane {
         // Preview Dock
         buildPreviewDock();
 
-        heroDock.getChildren().addAll(searchBox, actionRow, previewDock);
+        // Search Results Dock
+        buildSearchResultsDock();
+
+        heroDock.getChildren().addAll(searchBox, actionRow, previewDock, searchResultsBox);
 
         // 2. Queue Section
         VBox queueSection = new VBox(8);
@@ -375,13 +390,18 @@ public class MainWindow extends StackPane {
     }
 
     private void onDownloadClicked() {
-        String url = urlField.getText();
-        if (url == null || url.isBlank()) {
+        String input = urlField.getText();
+        if (input == null || input.isBlank()) {
+            return;
+        }
+
+        if (!MetadataService.isUrl(input)) {
+            onSearchClicked();
             return;
         }
 
         DownloadFormat format = formatCombo.getValue() != null ? formatCombo.getValue() : DownloadFormat.MP4_BEST;
-        DownloadTask task = new DownloadTask(url.trim(), format);
+        DownloadTask task = new DownloadTask(input.trim(), format);
 
         if (currentMetadata != null) {
             task.setMetadata(currentMetadata);
@@ -425,6 +445,134 @@ public class MainWindow extends StackPane {
 
             dependencyManager.ensureYtDlpAsync(null).thenAccept(path -> Platform.runLater(this::updateTelemetry));
         }
+    }
+
+    private void buildSearchResultsDock() {
+        searchResultsBox = new VBox(8);
+        searchResultsBox.getStyleClass().add("search-results-container");
+        searchResultsBox.setVisible(false);
+        searchResultsBox.setManaged(false);
+
+        HBox headerRow = new HBox(8);
+        headerRow.setAlignment(Pos.CENTER_LEFT);
+
+        searchStatusLabel = new Label("Suchergebnisse");
+        searchStatusLabel.setStyle("-fx-text-fill: #9CA3AF; -fx-font-size: 11px; -fx-font-weight: bold;");
+
+        HBox spacer = new HBox();
+        HBox.setHgrow(spacer, Priority.ALWAYS);
+
+        Button closeResultsBtn = new Button();
+        closeResultsBtn.setGraphic(LucideIcon.createIcon(LucideIcon.CANCEL, Theme.COLOR_TEXT_MED, 0.7));
+        closeResultsBtn.getStyleClass().add("btn-icon-action");
+        closeResultsBtn.setTooltip(new Tooltip("Suchergebnisse schließen"));
+        closeResultsBtn.setOnAction(e -> {
+            searchResultsBox.setVisible(false);
+            searchResultsBox.setManaged(false);
+        });
+
+        headerRow.getChildren().addAll(searchStatusLabel, spacer, closeResultsBtn);
+
+        searchResultsList = new VBox(6);
+        ScrollPane resultsScroll = new ScrollPane(searchResultsList);
+        resultsScroll.setFitToWidth(true);
+        resultsScroll.setMaxHeight(240);
+        resultsScroll.setPrefHeight(220);
+
+        searchResultsBox.getChildren().addAll(headerRow, resultsScroll);
+    }
+
+    private void onSearchClicked() {
+        String query = urlField.getText();
+        if (query == null || query.isBlank()) {
+            return;
+        }
+        if (MetadataService.isUrl(query)) {
+            onDownloadClicked();
+            return;
+        }
+
+        searchResultsList.getChildren().clear();
+        searchStatusLabel.setText("Suche auf YouTube nach \"" + query.trim() + "\"...");
+        searchResultsBox.setVisible(true);
+        searchResultsBox.setManaged(true);
+
+        metadataService.searchVideosAsync(query.trim(), 8).thenAccept(results -> Platform.runLater(() -> {
+            searchResultsList.getChildren().clear();
+            if (results.isEmpty()) {
+                searchStatusLabel.setText("Keine Ergebnisse gefunden für \"" + query.trim() + "\".");
+                return;
+            }
+            searchStatusLabel.setText(results.size() + " Ergebnisse gefunden (Klicken zum Herunterladen):");
+            for (VideoMetadata meta : results) {
+                searchResultsList.getChildren().add(createSearchResultCard(meta));
+            }
+        })).exceptionally(ex -> {
+            Platform.runLater(() -> searchStatusLabel.setText("Fehler bei der Suche: " + ex.getMessage()));
+            return null;
+        });
+    }
+
+    private HBox createSearchResultCard(VideoMetadata meta) {
+        HBox card = new HBox(10);
+        card.getStyleClass().add("search-result-card");
+        card.setAlignment(Pos.CENTER_LEFT);
+
+        StackPane thumbPane = new StackPane();
+        thumbPane.setPrefSize(80, 45);
+        thumbPane.setMinSize(80, 45);
+        thumbPane.setMaxSize(80, 45);
+        thumbPane.setStyle("-fx-background-color: #0A0A0A; -fx-background-radius: 3px;");
+
+        ImageView thumb = new ImageView();
+        thumb.setFitWidth(80);
+        thumb.setFitHeight(45);
+        thumb.setPreserveRatio(true);
+        if (meta.getThumbnailUrl() != null && !meta.getThumbnailUrl().isBlank()) {
+            thumb.setImage(new Image(meta.getThumbnailUrl(), 80, 45, true, true, true));
+        }
+
+        Label duration = new Label(meta.getFormattedDuration());
+        duration.getStyleClass().add("duration-pill");
+        StackPane.setAlignment(duration, Pos.BOTTOM_RIGHT);
+        StackPane.setMargin(duration, new Insets(0, 2, 2, 0));
+
+        thumbPane.getChildren().addAll(thumb, duration);
+
+        VBox info = new VBox(3);
+        HBox.setHgrow(info, Priority.ALWAYS);
+
+        Label title = new Label(meta.getTitle());
+        title.setStyle("-fx-text-fill: #F3F4F6; -fx-font-weight: bold; -fx-font-size: 12px;");
+        title.setWrapText(false);
+
+        Label channel = new Label(meta.getChannel());
+        channel.setStyle("-fx-text-fill: #9CA3AF; -fx-font-size: 11px;");
+
+        info.getChildren().addAll(title, channel);
+
+        Button quickDlBtn = new Button();
+        quickDlBtn.setGraphic(LucideIcon.createIcon(LucideIcon.DOWNLOAD, Theme.COLOR_ICON_CYAN, 0.85));
+        quickDlBtn.getStyleClass().add("btn-icon-action");
+        quickDlBtn.setTooltip(new Tooltip("Direkt herunterladen"));
+
+        Runnable triggerDownload = () -> {
+            DownloadFormat format = formatCombo.getValue() != null ? formatCombo.getValue() : DownloadFormat.MP4_BEST;
+            String targetUrl = meta.getWebpageUrl() != null ? meta.getWebpageUrl()
+                    : "https://www.youtube.com/watch?v=" + meta.getId();
+            DownloadTask task = new DownloadTask(targetUrl, format);
+            task.setMetadata(meta);
+            queueManager.enqueue(task);
+        };
+
+        quickDlBtn.setOnAction(e -> {
+            e.consume();
+            triggerDownload.run();
+        });
+        card.setOnMouseClicked(e -> triggerDownload.run());
+
+        card.getChildren().addAll(thumbPane, info, quickDlBtn);
+        return card;
     }
 
     public void cleanup() {

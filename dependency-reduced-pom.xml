@@ -4,7 +4,7 @@
   <groupId>de.exit</groupId>
   <artifactId>ytdownloader</artifactId>
   <name>ytdownloader</name>
-  <version>1.2.0</version>
+  <version>1.3.0</version>
   <description>Modern YouTube Downloader Desktop Tool built with JavaFX</description>
   <build>
     <resources>
